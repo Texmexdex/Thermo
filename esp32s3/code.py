@@ -9,15 +9,18 @@ from adafruit_ble.services.nordic import UARTService
 
 i2c = busio.I2C(board.SCL, board.SDA)
 amg = None
+probe_errors = []
 for address in [0x69, 0x68]:
     try:
         amg = adafruit_amg88xx.AMG88XX(i2c, addr=address)
         break
-    except ValueError:
+    except ValueError as e:
+        probe_errors.append("0x{:02X}: {}".format(address, e))
         continue
 
 if not amg:
-    print("HARDWARE FAULT: Sensor not detected.")
+    print("HARDWARE FAULT: Sensor not detected. Tried " + "; ".join(probe_errors))
+    print("Fix: check the AMG88xx wiring (SDA/SCL, 3V3, GND) and that it answers at I2C address 0x69 or 0x68.")
     while True:
         time.sleep(1)
 
@@ -28,6 +31,19 @@ advertisement = ProvideServicesAdvertisement(uart)
 
 ble.start_advertising(advertisement)
 stream_enabled = False
+
+# Errors are printed to USB serial (the page ignores lines that are not 64 values).
+# Each distinct error is printed when it first appears and then at most every 5 s.
+last_error = None
+last_error_time = 0.0
+
+def report_error(msg):
+    global last_error, last_error_time
+    now = time.monotonic()
+    if msg != last_error or now - last_error_time >= 5:
+        print("ERROR: " + msg)
+        last_error = msg
+        last_error_time = now
 
 while True:
     try:
@@ -60,10 +76,11 @@ while True:
             if not ble.advertising:
                 try:
                     ble.start_advertising(advertisement)
-                except Exception:
-                    pass
+                except Exception as e:
+                    report_error("BLE advertising restart failed, device not discoverable over Bluetooth: {!r}".format(e))
 
     except Exception as e:
-        pass # Catch anomalies to prevent script termination
+        # Keep running so the loop can recover, but never hide the failure.
+        report_error("Frame capture/uplink failed, frame dropped: {!r}".format(e))
         
     time.sleep(0.1) # Maintain 10Hz hardware refresh rate
